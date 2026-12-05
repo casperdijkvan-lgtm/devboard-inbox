@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E0F13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Inbox">
+<title>DevBoard Inbox</title>
+<style>
+  :root {
+    --bg: #0E0F13; --panel: #16181E; --field: #1C1F26; --line: #2A2D36;
+    --text: #ECEDF0; --text2: #9A9EA8; --text3: #5E636E; --accent: #7C7FF5; --ok: #4ADE80; --err: #F26D6D;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  main { max-width: 520px; margin: 0 auto;
+    padding: calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 24px); }
+  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 18px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
+  .muted { color: var(--text2); font-size: 14px; }
+  .tiny { color: var(--text3); font-size: 12.5px; }
+  textarea, input[type=email] {
+    width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px; font: inherit; font-size: 17px; outline: none; }
+  textarea:focus, input:focus { border-color: var(--accent); }
+  textarea { min-height: 96px; resize: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+  .chip { border: 1px solid var(--line); background: rgba(255,255,255,0.03); color: var(--text2);
+    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 7px; }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .chip.on { color: var(--c, var(--text)); border-color: color-mix(in srgb, var(--c, var(--text)) 50%, transparent);
+    background: color-mix(in srgb, var(--c, var(--text)) 16%, transparent); font-weight: 600; }
+  button.primary { width: 100%; background: var(--accent); color: white; border: 0; border-radius: 12px;
+    padding: 15px; font: inherit; font-size: 17px; font-weight: 600; }
+  button.primary:disabled { opacity: 0.4; }
+  button.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 14px; padding: 0; }
+  .msg { margin-top: 12px; font-size: 14.5px; min-height: 20px; }
+  .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+  section.list { margin-top: 28px; }
+  .label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--text2);
+    text-transform: uppercase; margin-bottom: 8px; }
+  ul { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  li { padding: 12px 14px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+  li:first-child { border-top: 0; }
+  li .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Inbox</h1>
+    <button id="logout" class="link hidden">Uitloggen</button>
+  </header>
+
+  <!-- Inloggen -->
+  <div id="login" class="hidden">
+    <p class="muted">Log in met hetzelfde e-mailadres als in DevBoard op je Mac.</p>
+    <input id="email" type="email" placeholder="je@email.nl" autocomplete="email" inputmode="email">
+    <div style="height:12px"></div>
+    <button id="send" class="primary">Stuur inlogmail</button>
+    <div id="loginMsg" class="msg"></div>
+    <p class="tiny">Open de link in de mail op deze iPhone, in Safari.</p>
+  </div>
+
+  <!-- Kaart toevoegen -->
+  <div id="app" class="hidden">
+    <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send"></textarea>
+    <div id="cats" class="chips"></div>
+    <button id="add" class="primary" disabled>Toevoegen aan Inbox</button>
+    <div id="addMsg" class="msg"></div>
+
+    <section class="list">
+      <div class="label">Nu in je Inbox</div>
+      <ul id="inbox"></ul>
+      <p id="empty" class="tiny hidden">Je Inbox is leeg.</p>
+    </section>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+  // Zelfde project als de Mac-app. De publishable key is bedoeld om openbaar te zijn;
+  // je gegevens zijn beschermd door je login en de Row Level Security-regels.
+  const SUPABASE_URL = "https://rrykvdgwyamivanjujuk.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_9pTlX6_a68YrGGlrqGHBng_J3QX9x4i";
+  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
+  });
+
+  const $ = (id) => document.getElementById(id);
+  let categories = [];
+  let chosenCategory = null;
+
+  // ISO 8601 zonder milliseconden: zo leest de Mac-app datums.
+  const iso = (d = new Date()) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+  const uuid = () => crypto.randomUUID().toUpperCase();
+
+  function show(state) {
+    $("login").classList.toggle("hidden", state !== "login");
+    $("app").classList.toggle("hidden", state !== "app");
+    $("logout").classList.toggle("hidden", state !== "app");
+  }
+
+  function message(el, text, ok) {
+    el.textContent = text;
+    el.className = "msg " + (ok ? "ok" : "err");
+  }
+
+  async function loadRecords(kind) {
+    const { data, error } = await sb.from("records").select("id,data,deleted").eq("kind", kind).eq("deleted", false);
+    if (error) throw error;
+    return data.map((r) => (typeof r.data === "string" ? JSON.parse(r.data) : r.data));
+  }
+
+  function renderCategories() {
+    const box = $("cats");
+    box.innerHTML = "";
+    for (const c of categories) {
+      const b = document.createElement("button");
+      b.className = "chip" + (chosenCategory === c.id ? " on" : "");
+      b.style.setProperty("--c", c.colorHex);
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.style.background = c.colorHex;
+      b.append(dot, c.name);
+      b.onclick = () => { chosenCategory = chosenCategory === c.id ? null : c.id; renderCategories(); };
+      box.append(b);
+    }
+  }
+
+  let inboxTasks = [];
+  function renderInbox() {
+    const ul = $("inbox");
+    ul.innerHTML = "";
+    const items = inboxTasks.filter((t) => t.column === "inbox").sort((a, b) => a.order - b.order);
+    $("empty").classList.toggle("hidden", items.length > 0);
+    ul.classList.toggle("hidden", items.length === 0);
+    for (const t of items) {
+      const li = document.createElement("li");
+      const cat = categories.find((c) => c.id === t.categoryID);
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.style.background = cat ? cat.colorHex : "#5E636E";
+      li.append(dot, t.title);
+      ul.append(li);
+    }
+  }
+
+  async function refresh() {
+    try {
+      categories = await loadRecords("category");
+      inboxTasks = await loadRecords("task");
+      renderCategories();
+      renderInbox();
+    } catch (e) {
+      message($("addMsg"), "Laden mislukt: " + e.message, false);
+    }
+  }
+
+  async function addCard() {
+    const title = $("title").value.trim();
+    if (!title) return;
+    $("add").disabled = true;
+    const now = iso();
+    const inboxOrders = inboxTasks.filter((t) => t.column === "inbox").map((t) => t.order || 0);
+    const task = {
+      id: uuid(), title, notes: "", column: "inbox", urgent: false, important: false, links: [],
+      createdAt: now, updatedAt: now, order: (inboxOrders.length ? Math.max(...inboxOrders) : 0) + 1,
+    };
+    if (chosenCategory) task.categoryID = chosenCategory;
+    const { error } = await sb.from("records").upsert({
+      kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
+    });
+    if (error) {
+      message($("addMsg"), "Niet gelukt: " + error.message, false);
+      $("add").disabled = false;
+      return;
+    }
+    inboxTasks.push(task);
+    renderInbox();
+    $("title").value = "";
+    message($("addMsg"), "Toegevoegd aan je Inbox ✓", true);
+    $("title").focus();
+  }
+
+  $("title").addEventListener("input", () => { $("add").disabled = !$("title").value.trim(); });
+  $("title").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addCard(); }
+  });
+  $("add").onclick = addCard;
+
+  $("send").onclick = async () => {
+    const email = $("email").value.trim();
+    if (!email.includes("@")) return;
+    $("send").disabled = true;
+    const { error } = await sb.auth.signInWithOtp({
+      email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false },
+    });
+    $("send").disabled = false;
+    if (error) message($("loginMsg"), error.message, false);
+    else message($("loginMsg"), "Mail verstuurd. Open de link op deze iPhone.", true);
+  };
+
+  $("logout").onclick = async () => { await sb.auth.signOut(); show("login"); };
+
+  sb.auth.onAuthStateChange((_event, session) => {
+    if (session) { show("app"); refresh(); history.replaceState(null, "", location.pathname); }
+    else show("login");
+  });
+
+  // Bij terugkomen naar de app: Inbox verversen.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !$("app").classList.contains("hidden")) refresh();
+  });
+</script>
+</body>
+</html>
