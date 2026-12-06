@@ -22,7 +22,7 @@
   h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
   .muted { color: var(--text2); font-size: 14px; }
   .tiny { color: var(--text3); font-size: 12.5px; }
-  textarea, input[type=email], input[type=password] {
+  textarea, input[type=email], input[type=password], input[type=url], input[type=date] {
     width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line);
     border-radius: 12px; padding: 14px; font: inherit; font-size: 17px; outline: none; }
   textarea:focus, input:focus { border-color: var(--accent); }
@@ -48,6 +48,14 @@
   li:first-child { border-top: 0; }
   li .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
   .hidden { display: none !important; }
+  .more { margin: 0 0 14px; display: grid; gap: 12px; }
+  .field .label { margin-bottom: 6px; }
+  .field .chips { margin: 0; }
+  .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .more > *, .row2 > * { min-width: 0; }
+  input[type=date] { padding: 11px 12px; font-size: 16px; min-height: 46px; -webkit-appearance: none; color-scheme: dark; }
+  textarea.notes { min-height: 80px; font-size: 16px; }
+  .toggle { margin: -4px 0 14px; }
 </style>
 </head>
 <body>
@@ -77,6 +85,31 @@
   <div id="app" class="hidden">
     <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send"></textarea>
     <div id="cats" class="chips"></div>
+    <button id="moreToggle" class="link toggle">Meer velden ▾</button>
+    <div id="more" class="more hidden">
+      <div class="field">
+        <div class="label">Kolom</div>
+        <div id="cols" class="chips"></div>
+      </div>
+      <div class="row2">
+        <div class="field">
+          <div class="label">Deadline</div>
+          <input id="due" type="date">
+        </div>
+        <div class="field">
+          <div class="label">Starten op</div>
+          <input id="start" type="date">
+        </div>
+      </div>
+      <div class="field">
+        <div class="label">Notities</div>
+        <textarea id="notes" class="notes" placeholder="Details, stappen, …"></textarea>
+      </div>
+      <div class="field">
+        <div class="label">Link</div>
+        <input id="link" type="url" placeholder="https://…" autocapitalize="off" autocorrect="off" inputmode="url">
+      </div>
+    </div>
     <button id="add" class="primary" disabled>Toevoegen aan Inbox</button>
     <div id="addMsg" class="msg"></div>
 
@@ -87,7 +120,8 @@
     </section>
 
     <section class="list">
-      <div class="label">Wachtwoord</div>
+      <button id="pwToggle" class="link">Wachtwoord wijzigen</button>
+      <div id="pwBox" class="hidden" style="margin-top:12px">
       <form id="setPwForm" autocomplete="on">
         <input id="pwUser" name="email" type="email" autocomplete="username" class="hidden">
         <input id="newPassword" name="new-password" type="password" placeholder="Nieuw wachtwoord (min. 8 tekens)"
@@ -97,6 +131,7 @@
       </form>
       <div id="pwMsg" class="msg"></div>
       <p class="tiny">Hiermee log je in de app op je beginscherm in zonder mail.</p>
+      </div>
     </section>
   </div>
 </main>
@@ -114,6 +149,8 @@
   const $ = (id) => document.getElementById(id);
   let categories = [];
   let chosenCategory = null;
+  const COLUMNS = [["inbox", "Inbox"], ["backlog", "Backlog"], ["today", "Vandaag"], ["doing", "Bezig"], ["waiting", "Wachten op"]];
+  let chosenColumn = "inbox";
 
   // ISO 8601 zonder milliseconden: zo leest de Mac-app datums.
   const iso = (d = new Date()) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -152,6 +189,32 @@
     }
   }
 
+  function renderColumns() {
+    const box = $("cols");
+    box.innerHTML = "";
+    for (const [id, name] of COLUMNS) {
+      const b = document.createElement("button");
+      b.className = "chip" + (chosenColumn === id ? " on" : "");
+      b.textContent = name;
+      b.onclick = () => { chosenColumn = id; renderColumns(); };
+      box.append(b);
+    }
+    $("add").textContent = "Toevoegen aan " + COLUMNS.find((c) => c[0] === chosenColumn)[1];
+  }
+
+  // "2026-12-08" uit een datumveld → middernacht op dit toestel, zoals de Mac datums opslaat.
+  function dayISO(value) {
+    if (!value) return null;
+    const [y, m, d] = value.split("-").map(Number);
+    return iso(new Date(y, m - 1, d));
+  }
+
+  function resetMore() {
+    chosenColumn = "inbox";
+    for (const id of ["due", "start", "notes", "link"]) $(id).value = "";
+    renderColumns();
+  }
+
   let inboxTasks = [];
   function renderInbox() {
     const ul = $("inbox");
@@ -186,12 +249,20 @@
     if (!title) return;
     $("add").disabled = true;
     const now = iso();
-    const inboxOrders = inboxTasks.filter((t) => t.column === "inbox" && !t.trashedAt).map((t) => t.order || 0);
+    const column = chosenColumn;
+    const orders = inboxTasks.filter((t) => t.column === column && !t.trashedAt).map((t) => t.order || 0);
+    let link = $("link").value.trim();
+    if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
     const task = {
-      id: uuid(), title, notes: "", column: "inbox", urgent: false, important: false, links: [],
-      createdAt: now, updatedAt: now, order: (inboxOrders.length ? Math.max(...inboxOrders) : 0) + 1,
+      id: uuid(), title, notes: $("notes").value.trim(), column, urgent: false, important: false,
+      links: link ? [link] : [],
+      createdAt: now, updatedAt: now, order: (orders.length ? Math.max(...orders) : 0) + 1,
     };
     if (chosenCategory) task.categoryID = chosenCategory;
+    const due = dayISO($("due").value), start = dayISO($("start").value);
+    if (due) task.dueDate = due;
+    if (start) task.startDate = start;
+    if (column === "doing") task.doingSince = now;
     const { error } = await sb.from("records").upsert({
       kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
     });
@@ -203,7 +274,9 @@
     inboxTasks.push(task);
     renderInbox();
     $("title").value = "";
-    message($("addMsg"), "Toegevoegd aan je Inbox ✓", true);
+    const where = COLUMNS.find((c) => c[0] === column)[1];
+    resetMore();
+    message($("addMsg"), "Toegevoegd aan " + where + " ✓", true);
     $("title").focus();
   }
 
@@ -212,6 +285,16 @@
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addCard(); }
   });
   $("add").onclick = addCard;
+  $("moreToggle").onclick = () => {
+    const open = $("more").classList.toggle("hidden") === false;
+    $("moreToggle").textContent = open ? "Minder velden ▴" : "Meer velden ▾";
+  };
+  $("pwToggle").onclick = () => {
+    const open = $("pwBox").classList.toggle("hidden") === false;
+    $("pwToggle").textContent = open ? "Wachtwoord wijzigen sluiten" : "Wachtwoord wijzigen";
+    if (open) $("newPassword").focus();
+  };
+  renderColumns();
 
   // E-mailadres onthouden (alleen op dit toestel), zodat je het niet steeds hoeft te typen.
   $("email").value = localStorage.getItem("devboardEmail") || "";
@@ -250,7 +333,11 @@
     const { error } = await sb.auth.updateUser({ password });
     $("setPw").disabled = false;
     if (error) message($("pwMsg"), "Niet gelukt: " + error.message, false);
-    else { $("newPassword").value = ""; message($("pwMsg"), "Wachtwoord opgeslagen ✓", true); }
+    else {
+      $("newPassword").value = "";
+      message($("pwMsg"), "Wachtwoord opgeslagen ✓", true);
+      setTimeout(() => { $("pwBox").classList.add("hidden"); $("pwToggle").textContent = "Wachtwoord wijzigen"; }, 1500);
+    }
   });
 
   $("logout").onclick = async () => { await sb.auth.signOut(); show("login"); };
