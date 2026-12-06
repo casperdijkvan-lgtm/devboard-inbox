@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="nl">
 <head>
+<meta http-equiv="Cache-Control" content="no-cache">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0E0F13">
@@ -147,6 +148,18 @@
   });
 
   const $ = (id) => document.getElementById(id);
+
+  // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
+  const VERSION = "2026-12-06.2";
+  async function checkForUpdate() {
+    try {
+      const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
+      const live = (await res.text()).match(/const VERSION = "([^"]+)"/);
+      // Andere URL dan de gecachete pagina, dus de browser moet hem echt opnieuw laden.
+      if (live && live[1] !== VERSION) location.replace(location.pathname + "?v=" + encodeURIComponent(live[1]));
+    } catch (_) { /* offline: gewoon doorgaan */ }
+  }
+  checkForUpdate();
   let categories = [];
   let chosenCategory = null;
   const COLUMNS = [["inbox", "Inbox"], ["backlog", "Backlog"], ["today", "Vandaag"], ["doing", "Bezig"], ["waiting", "Wachten op"]];
@@ -352,7 +365,9 @@
 
   // Bij terugkomen naar de app: Inbox verversen.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && !$("app").classList.contains("hidden")) refresh();
+    if (document.visibilityState !== "visible") return;
+    checkForUpdate();
+    if (!$("app").classList.contains("hidden")) refresh();
   });
 </script>
 </body>
