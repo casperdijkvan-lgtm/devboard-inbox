@@ -22,7 +22,7 @@
   h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
   .muted { color: var(--text2); font-size: 14px; }
   .tiny { color: var(--text3); font-size: 12.5px; }
-  textarea, input[type=email], input.code {
+  textarea, input[type=email], input[type=password] {
     width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line);
     border-radius: 12px; padding: 14px; font: inherit; font-size: 17px; outline: none; }
   textarea:focus, input:focus { border-color: var(--accent); }
@@ -47,7 +47,6 @@
   li { padding: 12px 14px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
   li:first-child { border-top: 0; }
   li .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  input.code { letter-spacing: 0.3em; font-size: 22px; text-align: center; font-variant-numeric: tabular-nums; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -61,20 +60,17 @@
   <!-- Inloggen -->
   <div id="login" class="hidden">
     <p class="muted">Log in met hetzelfde e-mailadres als in DevBoard op je Mac.</p>
-    <input id="email" type="email" placeholder="je@email.nl" autocomplete="email" inputmode="email">
-    <div style="height:12px"></div>
-    <button id="send" class="primary">Stuur inlogmail</button>
-    <div id="codeBox" class="hidden">
-      <div style="height:16px"></div>
-      <p class="muted">Typ de code uit de mail:</p>
-      <input id="code" class="code" type="text" inputmode="numeric" autocomplete="one-time-code"
-             maxlength="10" placeholder="123456">
+    <form id="pwForm" autocomplete="on">
+      <input id="email" name="email" type="email" placeholder="je@email.nl" autocomplete="username" inputmode="email">
+      <div style="height:10px"></div>
+      <input id="password" name="password" type="password" placeholder="Wachtwoord" autocomplete="current-password">
       <div style="height:12px"></div>
-      <button id="verify" class="primary" disabled>Inloggen</button>
-    </div>
+      <button id="signin" type="submit" class="primary">Inloggen</button>
+    </form>
     <div id="loginMsg" class="msg"></div>
-    <p class="tiny">Staat deze pagina op je beginscherm? Gebruik dan de code: de link in de mail opent in Safari
-      en logt alleen dáár in, niet in de app op je beginscherm.</p>
+    <p class="tiny">Nog geen wachtwoord? <button id="send" class="link">Stuur een inlogmail</button>.
+      Open de link in Safari en stel daar een wachtwoord in. Daarna log je hier één keer in met dat wachtwoord
+      en blijf je ingelogd, ook in de app op je beginscherm.</p>
   </div>
 
   <!-- Kaart toevoegen -->
@@ -88,6 +84,19 @@
       <div class="label">Nu in je Inbox</div>
       <ul id="inbox"></ul>
       <p id="empty" class="tiny hidden">Je Inbox is leeg.</p>
+    </section>
+
+    <section class="list">
+      <div class="label">Wachtwoord</div>
+      <form id="setPwForm" autocomplete="on">
+        <input id="pwUser" name="email" type="email" autocomplete="username" class="hidden">
+        <input id="newPassword" name="new-password" type="password" placeholder="Nieuw wachtwoord (min. 8 tekens)"
+               autocomplete="new-password">
+        <div style="height:10px"></div>
+        <button id="setPw" type="submit" class="primary">Wachtwoord opslaan</button>
+      </form>
+      <div id="pwMsg" class="msg"></div>
+      <p class="tiny">Hiermee log je in de app op je beginscherm in zonder mail.</p>
     </section>
   </div>
 </main>
@@ -207,43 +216,50 @@
   // E-mailadres onthouden (alleen op dit toestel), zodat je het niet steeds hoeft te typen.
   $("email").value = localStorage.getItem("devboardEmail") || "";
 
+  $("pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email").value.trim();
+    const password = $("password").value;
+    if (!email.includes("@") || !password) return;
+    localStorage.setItem("devboardEmail", email);
+    $("signin").disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    $("signin").disabled = false;
+    if (error) message($("loginMsg"), "Inloggen mislukt: controleer e-mail en wachtwoord.", false);
+    else { $("password").value = ""; message($("loginMsg"), "", true); }
+  });
+
   $("send").onclick = async () => {
     const email = $("email").value.trim();
-    if (!email.includes("@")) return;
+    if (!email.includes("@")) { message($("loginMsg"), "Vul eerst je e-mailadres in.", false); return; }
     localStorage.setItem("devboardEmail", email);
     $("send").disabled = true;
     const { error } = await sb.auth.signInWithOtp({
       email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false },
     });
     $("send").disabled = false;
-    if (error) { message($("loginMsg"), error.message, false); return; }
-    $("codeBox").classList.remove("hidden");
-    $("code").value = "";
-    $("code").focus();
-    message($("loginMsg"), "Mail verstuurd. Typ de code hierboven.", true);
+    if (error) message($("loginMsg"), error.message, false);
+    else message($("loginMsg"), "Mail verstuurd. Open de link in Safari en stel daar een wachtwoord in.", true);
   };
 
-  $("code").addEventListener("input", () => {
-    $("code").value = $("code").value.replace(/\D/g, "");
-    $("verify").disabled = $("code").value.length < 6;
+  $("setPwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const password = $("newPassword").value;
+    if (password.length < 8) { message($("pwMsg"), "Minstens 8 tekens.", false); return; }
+    $("setPw").disabled = true;
+    const { error } = await sb.auth.updateUser({ password });
+    $("setPw").disabled = false;
+    if (error) message($("pwMsg"), "Niet gelukt: " + error.message, false);
+    else { $("newPassword").value = ""; message($("pwMsg"), "Wachtwoord opgeslagen ✓", true); }
   });
-  $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") $("verify").click(); });
-
-  $("verify").onclick = async () => {
-    const email = $("email").value.trim();
-    const token = $("code").value.trim();
-    if (!email || token.length < 6) return;
-    $("verify").disabled = true;
-    const { error } = await sb.auth.verifyOtp({ email, token, type: "email" });
-    $("verify").disabled = false;
-    if (error) message($("loginMsg"), "Code klopt niet of is verlopen. Vraag een nieuwe aan.", false);
-    else { $("codeBox").classList.add("hidden"); message($("loginMsg"), "", true); }
-  };
 
   $("logout").onclick = async () => { await sb.auth.signOut(); show("login"); };
 
   sb.auth.onAuthStateChange((_event, session) => {
-    if (session) { show("app"); refresh(); history.replaceState(null, "", location.pathname); }
+    if (session) {
+      show("app"); refresh(); history.replaceState(null, "", location.pathname);
+      $("pwUser").value = session.user.email || "";
+    }
     else show("login");
   });
 
