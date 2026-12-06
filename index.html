@@ -156,7 +156,7 @@
   function renderInbox() {
     const ul = $("inbox");
     ul.innerHTML = "";
-    const items = inboxTasks.filter((t) => t.column === "inbox").sort((a, b) => a.order - b.order);
+    const items = inboxTasks.filter((t) => t.column === "inbox" && !t.trashedAt).sort((a, b) => a.order - b.order);
     $("empty").classList.toggle("hidden", items.length > 0);
     ul.classList.toggle("hidden", items.length === 0);
     for (const t of items) {
@@ -186,7 +186,7 @@
     if (!title) return;
     $("add").disabled = true;
     const now = iso();
-    const inboxOrders = inboxTasks.filter((t) => t.column === "inbox").map((t) => t.order || 0);
+    const inboxOrders = inboxTasks.filter((t) => t.column === "inbox" && !t.trashedAt).map((t) => t.order || 0);
     const task = {
       id: uuid(), title, notes: "", column: "inbox", urgent: false, important: false, links: [],
       createdAt: now, updatedAt: now, order: (inboxOrders.length ? Math.max(...inboxOrders) : 0) + 1,
