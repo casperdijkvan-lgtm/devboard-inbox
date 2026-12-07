@@ -48,6 +48,12 @@
   li { padding: 12px 14px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
   li:first-child { border-top: 0; }
   li .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  li { cursor: pointer; }
+  li .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  li .edit { color: var(--text3); font-size: 14px; flex: none; }
+  li.editing { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  li.editing .edit { color: var(--accent); }
+  .cancel { display: block; margin: 12px auto 0; }
   .hidden { display: none !important; }
   .more { margin: 0 0 14px; display: grid; gap: 12px; }
   .field .label { margin-bottom: 6px; }
@@ -56,7 +62,7 @@
   .more > *, .row2 > * { min-width: 0; }
   input[type=date] { padding: 11px 12px; font-size: 16px; min-height: 46px; -webkit-appearance: none; color-scheme: dark; }
   textarea.notes { min-height: 80px; font-size: 16px; }
-  .toggle { margin: -4px 0 14px; }
+  button.link.toggle { margin: -4px 0 10px; padding: 10px 0; font-size: 17px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -112,10 +118,11 @@
       </div>
     </div>
     <button id="add" class="primary" disabled>Toevoegen aan Inbox</button>
+    <button id="cancelEdit" class="link cancel hidden">Annuleren</button>
     <div id="addMsg" class="msg"></div>
 
     <section class="list">
-      <div class="label">Nu in je Inbox</div>
+      <div class="label">Nu in je Inbox · tik om aan te passen</div>
       <ul id="inbox"></ul>
       <p id="empty" class="tiny hidden">Je Inbox is leeg.</p>
     </section>
@@ -150,7 +157,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-06.2";
+  const VERSION = "2026-12-07.1";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -212,7 +219,21 @@
       b.onclick = () => { chosenColumn = id; renderColumns(); };
       box.append(b);
     }
-    $("add").textContent = "Toevoegen aan " + COLUMNS.find((c) => c[0] === chosenColumn)[1];
+    $("add").textContent = editingId ? "Wijzigingen opslaan" : "Toevoegen aan " + COLUMNS.find((c) => c[0] === chosenColumn)[1];
+  }
+
+  // Opgeslagen ISO-datum → "2026-12-08" voor een datumveld, in de tijdzone van dit toestel.
+  function dayValue(value) {
+    if (!value) return "";
+    const d = new Date(value);
+    if (isNaN(d)) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  function setMoreOpen(open) {
+    $("more").classList.toggle("hidden", !open);
+    $("moreToggle").textContent = open ? "Minder velden ▴" : "Meer velden ▾";
   }
 
   // "2026-12-08" uit een datumveld → middernacht op dit toestel, zoals de Mac datums opslaat.
@@ -229,6 +250,43 @@
   }
 
   let inboxTasks = [];
+  let editingId = null;
+
+  // Kaart in het formulier laden om aan te passen.
+  function startEdit(id) {
+    const t = inboxTasks.find((x) => x.id === id);
+    if (!t) return;
+    editingId = id;
+    $("title").value = t.title || "";
+    chosenCategory = t.categoryID || null;
+    chosenColumn = t.column || "inbox";
+    $("due").value = dayValue(t.dueDate);
+    $("start").value = dayValue(t.startDate);
+    $("notes").value = t.notes || "";
+    $("link").value = (t.links && t.links[0]) || "";
+    setMoreOpen(true);
+    renderCategories();
+    renderColumns();
+    renderInbox();
+    $("add").disabled = !$("title").value.trim();
+    $("cancelEdit").classList.remove("hidden");
+    message($("addMsg"), "", true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    $("title").focus();
+  }
+
+  function endEdit() {
+    editingId = null;
+    $("title").value = "";
+    chosenCategory = null;
+    $("add").disabled = true;
+    $("cancelEdit").classList.add("hidden");
+    setMoreOpen(false);
+    resetMore();
+    renderCategories();
+    renderInbox();
+  }
+
   function renderInbox() {
     const ul = $("inbox");
     ul.innerHTML = "";
@@ -241,14 +299,25 @@
       const dot = document.createElement("span");
       dot.className = "dot";
       dot.style.background = cat ? cat.colorHex : "#5E636E";
-      li.append(dot, t.title);
+      const title = document.createElement("span");
+      title.className = "t";
+      title.textContent = t.title;
+      const edit = document.createElement("span");
+      edit.className = "edit";
+      edit.textContent = "✎";
+      li.append(dot, title, edit);
+      if (t.id === editingId) li.classList.add("editing");
+      li.onclick = () => (t.id === editingId ? endEdit() : startEdit(t.id));
       ul.append(li);
     }
   }
 
   async function refresh() {
     try {
-      categories = await loadRecords("category");
+      // Werk altijd vooraan (links); de rest in de volgorde van de Mac-app.
+      categories = (await loadRecords("category"))
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .sort((a, b) => (b.name?.trim().toLowerCase() === "werk") - (a.name?.trim().toLowerCase() === "werk"));
       inboxTasks = await loadRecords("task");
       renderCategories();
       renderInbox();
@@ -257,7 +326,43 @@
     }
   }
 
+  async function saveEdit() {
+    const title = $("title").value.trim();
+    const old = inboxTasks.find((x) => x.id === editingId);
+    if (!title || !old) return;
+    $("add").disabled = true;
+    const now = iso();
+    let link = $("link").value.trim();
+    if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
+    // Velden die dit formulier niet kent (urgent, extra links, …) blijven zoals ze waren.
+    const task = { ...old, title, notes: $("notes").value.trim(), column: chosenColumn, updatedAt: now };
+    const rest = (old.links || []).slice(1);
+    task.links = link ? [link, ...rest] : rest;
+    if (chosenCategory) task.categoryID = chosenCategory; else delete task.categoryID;
+    const due = dayISO($("due").value), start = dayISO($("start").value);
+    if (due) task.dueDate = due; else delete task.dueDate;
+    if (start) task.startDate = start; else delete task.startDate;
+    if (task.column !== old.column) {
+      const orders = inboxTasks.filter((t) => t.column === task.column && !t.trashedAt).map((t) => t.order || 0);
+      task.order = (orders.length ? Math.max(...orders) : 0) + 1;
+      if (task.column === "doing") task.doingSince = now;
+    }
+    const { error } = await sb.from("records").upsert({
+      kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
+    });
+    if (error) {
+      message($("addMsg"), "Niet gelukt: " + error.message, false);
+      $("add").disabled = false;
+      return;
+    }
+    inboxTasks = inboxTasks.map((x) => (x.id === task.id ? task : x));
+    const moved = task.column !== old.column ? " en verplaatst naar " + COLUMNS.find((c) => c[0] === task.column)[1] : "";
+    endEdit();
+    message($("addMsg"), "Opgeslagen" + moved + " ✓", true);
+  }
+
   async function addCard() {
+    if (editingId) return saveEdit();
     const title = $("title").value.trim();
     if (!title) return;
     $("add").disabled = true;
@@ -298,10 +403,8 @@
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addCard(); }
   });
   $("add").onclick = addCard;
-  $("moreToggle").onclick = () => {
-    const open = $("more").classList.toggle("hidden") === false;
-    $("moreToggle").textContent = open ? "Minder velden ▴" : "Meer velden ▾";
-  };
+  $("moreToggle").onclick = () => setMoreOpen($("more").classList.contains("hidden"));
+  $("cancelEdit").onclick = () => { endEdit(); message($("addMsg"), "", true); };
   $("pwToggle").onclick = () => {
     const open = $("pwBox").classList.toggle("hidden") === false;
     $("pwToggle").textContent = open ? "Wachtwoord wijzigen sluiten" : "Wachtwoord wijzigen";
