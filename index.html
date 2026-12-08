@@ -90,7 +90,7 @@
 
   <!-- Kaart toevoegen -->
   <div id="app" class="hidden">
-    <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send"></textarea>
+    <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send" autofocus></textarea>
     <div id="cats" class="chips"></div>
     <button id="moreToggle" class="link toggle">Meer velden ▾</button>
     <div id="more" class="more hidden">
@@ -157,7 +157,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-08.1";
+  const VERSION = "2026-12-08.2";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -175,10 +175,40 @@
 
   // Meteen in het titelveld, zodat het toetsenbord opent. iOS opent het toetsenbord alleen
   // als de pagina dat mag (bij openen meestal wel, soms pas na een tik).
+  // Toetsenbord meteen open bij openen. iOS opent het toetsenbord alleen na een tik van de gebruiker,
+  // dus: zo vaak mogelijk focus zetten (werkt op Android/desktop en soms op iOS), en als vangnet
+  // opent de eerste tik waar dan ook op de pagina het titelveld met toetsenbord.
+  const isField = (el) => el && el.matches && el.matches("input, textarea, select, [contenteditable]");
   function focusTitle() {
     if ($("app").classList.contains("hidden") || editingId) return;
-    $("title").focus({ preventScroll: true });
+    if (isField(document.activeElement) && document.activeElement !== $("title")) return;
+    const t = $("title");
+    t.focus({ preventScroll: true });
+    const end = t.value.length;
+    try { t.setSelectionRange(end, end); } catch (_) {}
   }
+  // Een paar keer opnieuw proberen: iOS negeert focus vaak zolang de pagina nog aan het verschijnen is.
+  function focusTitleSoon() {
+    for (const ms of [0, 50, 150, 300, 600, 1000]) setTimeout(focusTitle, ms);
+  }
+  let keyboardShown = false;
+  let touchMoved = false;
+  document.addEventListener("touchstart", () => { touchMoved = false; }, { passive: true, capture: true });
+  document.addEventListener("touchmove", () => { touchMoved = true; }, { passive: true, capture: true });
+  // Tik (geen scroll) op een lege plek (geen knop, chip, link of ander veld) → titelveld met toetsenbord.
+  document.addEventListener("touchend", (e) => {
+    if (touchMoved || keyboardShown || $("app").classList.contains("hidden") || editingId) return;
+    if (e.target.closest("button, a, input, textarea, select, li, label")) return;
+    e.preventDefault();
+    const t = $("title");
+    t.blur();
+    t.focus();
+    keyboardShown = true;
+  }, { passive: false, capture: true });
+  document.addEventListener("focusin", (e) => { if (e.target === $("title")) keyboardShown = true; });
+  document.addEventListener("focusout", (e) => { if (e.target === $("title")) keyboardShown = false; });
+  window.addEventListener("pageshow", focusTitleSoon);
+  window.addEventListener("focus", focusTitleSoon);
   const COLUMNS = [["inbox", "Inbox"], ["backlog", "Backlog"], ["today", "Vandaag"], ["doing", "Bezig"], ["waiting", "Wachten op"]];
   let chosenColumn = "inbox";
 
@@ -472,7 +502,7 @@
   sb.auth.onAuthStateChange((_event, session) => {
     if (session) {
       show("app"); refresh(); history.replaceState(null, "", location.pathname);
-      focusTitle();
+      focusTitleSoon();
       $("pwUser").value = session.user.email || "";
     }
     else show("login");
@@ -480,9 +510,14 @@
 
   // Bij terugkomen naar de app: Inbox verversen.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
+    // Bij wegschakelen loslaten, zodat focus en de tik-vangnet bij terugkomen opnieuw werken.
+    if (document.visibilityState !== "visible") {
+      if (document.activeElement === $("title")) $("title").blur();
+      keyboardShown = false;
+      return;
+    }
     checkForUpdate();
-    if (!$("app").classList.contains("hidden")) { refresh(); focusTitle(); }
+    if (!$("app").classList.contains("hidden")) { refresh(); focusTitleSoon(); }
   });
 </script>
 </body>
