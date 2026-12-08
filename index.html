@@ -157,7 +157,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-07.1";
+  const VERSION = "2026-12-08.1";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -169,6 +169,16 @@
   checkForUpdate();
   let categories = [];
   let chosenCategory = null;
+  // Werk staat standaard aan; pas na de eerste keer laden bekend (id komt uit de categorieën).
+  let werkDefaulted = false;
+  const werkId = () => categories.find((c) => c.name?.trim().toLowerCase() === "werk")?.id || null;
+
+  // Meteen in het titelveld, zodat het toetsenbord opent. iOS opent het toetsenbord alleen
+  // als de pagina dat mag (bij openen meestal wel, soms pas na een tik).
+  function focusTitle() {
+    if ($("app").classList.contains("hidden") || editingId) return;
+    $("title").focus({ preventScroll: true });
+  }
   const COLUMNS = [["inbox", "Inbox"], ["backlog", "Backlog"], ["today", "Vandaag"], ["doing", "Bezig"], ["waiting", "Wachten op"]];
   let chosenColumn = "inbox";
 
@@ -278,7 +288,7 @@
   function endEdit() {
     editingId = null;
     $("title").value = "";
-    chosenCategory = null;
+    chosenCategory = werkId();
     $("add").disabled = true;
     $("cancelEdit").classList.add("hidden");
     setMoreOpen(false);
@@ -319,6 +329,7 @@
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
         .sort((a, b) => (b.name?.trim().toLowerCase() === "werk") - (a.name?.trim().toLowerCase() === "werk"));
       inboxTasks = await loadRecords("task");
+      if (!werkDefaulted && !editingId) { chosenCategory = chosenCategory || werkId(); werkDefaulted = true; }
       renderCategories();
       renderInbox();
     } catch (e) {
@@ -461,6 +472,7 @@
   sb.auth.onAuthStateChange((_event, session) => {
     if (session) {
       show("app"); refresh(); history.replaceState(null, "", location.pathname);
+      focusTitle();
       $("pwUser").value = session.user.email || "";
     }
     else show("login");
@@ -470,7 +482,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
     checkForUpdate();
-    if (!$("app").classList.contains("hidden")) refresh();
+    if (!$("app").classList.contains("hidden")) { refresh(); focusTitle(); }
   });
 </script>
 </body>
