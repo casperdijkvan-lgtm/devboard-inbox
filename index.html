@@ -418,7 +418,7 @@
     const task = {
       id: uuid(), title, notes: $("notes").value.trim(), column, urgent: false, important: false,
       links: link ? [link] : [],
-      createdAt: now, updatedAt: now, order: (orders.length ? Math.max(...orders) : 0) + 1,
+      createdAt: now, updatedAt: now, order: column === "inbox" ? (orders.length ? Math.min(...orders) : 1) - 1 : (orders.length ? Math.max(...orders) : 0) + 1,
     };
     if (chosenCategory) task.categoryID = chosenCategory;
     const due = dayISO($("due").value), start = dayISO($("start").value);
