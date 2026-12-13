@@ -65,6 +65,15 @@
   .chips.view { flex-wrap: nowrap; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
   .chips.view::-webkit-scrollbar { display: none; }
   .chips.view .chip { flex: none; }
+  /* Verslepen: kaart lang indrukken en op een kolomknop loslaten. */
+  .chips.view { position: sticky; top: 0; z-index: 5; background: var(--bg); padding-top: 8px; }
+  body.dragging .chips.view { flex-wrap: wrap; overflow: visible; }
+  .chips.view .chip.drop { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); transform: scale(1.06); }
+  li { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  li.lifted { opacity: 0.35; }
+  .ghost { position: fixed; z-index: 10; pointer-events: none; background: var(--field); border: 1px solid var(--accent);
+    border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); max-width: 80vw;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transform: translate(-50%, 45%); }
   .chip .n { color: var(--text3); font-size: 13px; margin-left: 2px; }
   button.link.toggle { margin: -4px 0 10px; padding: 10px 0; font-size: 17px; font-weight: 600; }
 </style>
@@ -162,7 +171,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-13.1";
+  const VERSION = "2026-12-13.2";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -353,6 +362,7 @@
     for (const [id, name] of VIEW_COLUMNS) {
       const b = document.createElement("button");
       b.className = "chip" + (viewColumn === id ? " on" : "");
+      b.dataset.col = id;
       const n = document.createElement("span");
       n.className = "n";
       n.textContent = itemsIn(id).length;
@@ -366,12 +376,104 @@
     }
   }
 
+  // Kaart verslepen naar een andere kolom: lang indrukken, naar een kolomknop slepen, loslaten.
+  let drag = null;
+  let suppressClick = false;
+  function chipAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    return el && el.closest("#viewCols .chip");
+  }
+  function enableDrag(li, t) {
+    let timer = null, startX = 0, startY = 0;
+    li.addEventListener("touchstart", (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX; startY = e.touches[0].clientY;
+      timer = setTimeout(() => startDrag(li, t, startX, startY), 380);
+    }, { passive: true });
+    li.addEventListener("touchmove", (e) => {
+      const p = e.touches[0];
+      if (!drag) {
+        if (timer && Math.hypot(p.clientX - startX, p.clientY - startY) > 8) { clearTimeout(timer); timer = null; }
+        return;
+      }
+      e.preventDefault(); // niet scrollen tijdens het slepen
+      moveDrag(p.clientX, p.clientY);
+    }, { passive: false });
+    const end = (e) => {
+      clearTimeout(timer); timer = null;
+      if (!drag) return;
+      e.preventDefault();
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 400);
+      const p = e.changedTouches[0];
+      const chip = chipAt(p.clientX, p.clientY);
+      finishDrag(chip ? chip.dataset.col : null);
+    };
+    li.addEventListener("touchend", end, { passive: false });
+    li.addEventListener("touchcancel", () => { clearTimeout(timer); timer = null; if (drag) finishDrag(null); });
+  }
+  function startDrag(li, t, x, y) {
+    const ghost = document.createElement("div");
+    ghost.className = "ghost";
+    ghost.textContent = t.title;
+    document.body.append(ghost);
+    document.body.classList.add("dragging");
+    li.classList.add("lifted");
+    drag = { task: t, li, ghost, over: null };
+    if (navigator.vibrate) navigator.vibrate(15);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    moveDrag(x, y);
+  }
+  function moveDrag(x, y) {
+    drag.ghost.style.left = x + "px";
+    drag.ghost.style.top = y + "px";
+    const chip = chipAt(x, y);
+    const target = chip && chip.dataset.col !== drag.task.column ? chip : null;
+    if (target !== drag.over) {
+      if (drag.over) drag.over.classList.remove("drop");
+      if (target) target.classList.add("drop");
+      drag.over = target;
+    }
+  }
+  function finishDrag(column) {
+    const { task, li, ghost } = drag;
+    ghost.remove();
+    li.classList.remove("lifted");
+    document.body.classList.remove("dragging");
+    if (drag.over) drag.over.classList.remove("drop");
+    drag = null;
+    if (column && column !== task.column) moveTask(task, column);
+  }
+  async function moveTask(old, column) {
+    const now = iso();
+    const task = { ...old, column, updatedAt: now };
+    const orders = inboxTasks.filter((t) => t.column === column && visible(t)).map((t) => t.order || 0);
+    // Zoals in de Mac-app: in de Inbox bovenaan, elders onderaan.
+    task.order = column === "inbox" ? (orders.length ? Math.min(...orders) : 1) - 1 : (orders.length ? Math.max(...orders) : 0) + 1;
+    if (column === "doing") task.doingSince = now;
+    if (column === "done") task.completedAt = now; else delete task.completedAt;
+    if (column !== "waiting") delete task.waitingFor;
+    inboxTasks = inboxTasks.map((x) => (x.id === task.id ? task : x));
+    renderInbox();
+    const name = VIEW_COLUMNS.find((c) => c[0] === column)[1];
+    const { error } = await sb.from("records").upsert({
+      kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
+    });
+    if (error) {
+      inboxTasks = inboxTasks.map((x) => (x.id === task.id ? old : x));
+      renderInbox();
+      message($("addMsg"), "Verplaatsen mislukt: " + error.message, false);
+      return;
+    }
+    message($("addMsg"), "“" + task.title + "” naar " + name + " ✓", true);
+  }
+
   function renderInbox() {
     renderViewColumns();
     const ul = $("inbox");
     ul.innerHTML = "";
     const name = VIEW_COLUMNS.find((c) => c[0] === viewColumn)[1];
-    $("listLabel").textContent = "Nu in " + (viewColumn === "inbox" ? "je Inbox" : name) + " · tik om aan te passen";
+    $("listLabel").textContent = "Nu in " + (viewColumn === "inbox" ? "je Inbox" : name) + " · tik om aan te passen, houd vast om te verslepen";
     $("empty").textContent = viewColumn === "inbox" ? "Je Inbox is leeg." : "Niets in " + name + ".";
     const items = itemsIn(viewColumn);
     $("empty").classList.toggle("hidden", items.length > 0);
@@ -390,7 +492,11 @@
       edit.textContent = "✎";
       li.append(dot, title, edit);
       if (t.id === editingId) li.classList.add("editing");
-      li.onclick = () => (t.id === editingId ? endEdit() : startEdit(t.id));
+      li.onclick = () => {
+        if (suppressClick) { suppressClick = false; return; }
+        t.id === editingId ? endEdit() : startEdit(t.id);
+      };
+      enableDrag(li, t);
       ul.append(li);
     }
   }
