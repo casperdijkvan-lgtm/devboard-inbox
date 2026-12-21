@@ -160,10 +160,10 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-  // Zelfde project als de Mac-app. De publishable key is bedoeld om openbaar te zijn;
+  // Zelfde project als de Mac-app (personal-apps, gedeeld met de temperatuurapp). De publishable key is bedoeld om openbaar te zijn;
   // je gegevens zijn beschermd door je login en de Row Level Security-regels.
-  const SUPABASE_URL = "https://rrykvdgwyamivanjujuk.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_9pTlX6_a68YrGGlrqGHBng_J3QX9x4i";
+  const SUPABASE_URL = "https://xbnjqbavbibxccfrywhi.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_VZ_VVHKhzjrsCg7_nxXjYA_tdqYki-S";
   const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
   });
@@ -171,7 +171,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-13.2";
+  const VERSION = "2026-12-21.1";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
