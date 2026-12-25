@@ -61,7 +61,14 @@
   .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
   .more > *, .row2 > * { min-width: 0; }
   input[type=date] { padding: 11px 12px; font-size: 16px; min-height: 46px; -webkit-appearance: none; color-scheme: dark; }
-  textarea.notes { min-height: 80px; font-size: 16px; }
+  /* Notities: bewerkbaar vak in plaats van een textarea, zodat afbeeldingen erin staan en iOS "Plak" ervoor aanbiedt. */
+  .notes { min-height: 80px; font-size: 16px; background: var(--field); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .notes:focus { border-color: var(--accent); }
+  .notes:empty::before { content: attr(data-placeholder); color: #757575; pointer-events: none; }
+  .notes img { vertical-align: top; max-width: 100%; min-width: 40px; min-height: 40px; border-radius: 8px; margin: 4px 0; background: var(--panel); }
+  .label.withButton { display: flex; justify-content: space-between; align-items: baseline; }
+  .label.withButton button { text-transform: none; letter-spacing: 0; font-weight: 500; }
   .chips.view { flex-wrap: nowrap; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
   .chips.view::-webkit-scrollbar { display: none; }
   .chips.view .chip { flex: none; }
@@ -140,8 +147,11 @@
         </div>
       </div>
       <div class="field">
-        <div class="label">Notities</div>
-        <textarea id="notes" class="notes" placeholder="Details, stappen, …"></textarea>
+        <div class="label withButton"><span id="notesLabel">Notities</span>
+          <button id="pasteImage" class="link" type="button">Afbeelding plakken</button></div>
+        <div id="notes" class="notes" contenteditable="true" role="textbox" aria-multiline="true"
+             aria-labelledby="notesLabel" data-placeholder="Details, stappen, …"></div>
+        <div id="notesMsg" class="msg hidden"></div>
       </div>
       <div class="field">
         <div class="label">Link</div>
@@ -198,7 +208,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-25.2";
+  const VERSION = "2026-12-25.3";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -245,7 +255,7 @@
   // Tik (geen scroll) op een lege plek (geen knop, chip, link of ander veld) → titelveld met toetsenbord.
   document.addEventListener("touchend", (e) => {
     if (touchMoved || keyboardShown || $("app").classList.contains("hidden") || editingId) return;
-    if (e.target.closest("button, a, input, textarea, select, li, label")) return;
+    if (e.target.closest("button, a, input, textarea, select, li, label, [contenteditable]")) return;
     e.preventDefault();
     const t = $("title");
     t.blur();
@@ -334,7 +344,8 @@
 
   function resetMore() {
     chosenColumn = "inbox";
-    for (const id of ["due", "start", "notes", "link"]) $(id).value = "";
+    for (const id of ["due", "start", "link"]) $(id).value = "";
+    setNotes("");
     renderColumns();
   }
 
@@ -351,7 +362,7 @@
     chosenColumn = t.column || "inbox";
     $("due").value = dayValue(t.dueDate);
     $("start").value = dayValue(t.startDate);
-    $("notes").value = t.notes || "";
+    setNotes(t.notes || "");
     $("link").value = (t.links && t.links[0]) || "";
     setMoreOpen(true);
     renderCategories();
@@ -548,16 +559,218 @@
     }
   }
 
+  // MARK: Notities met afbeeldingen
+  // Zoals in de Mac-app (NoteImages.swift): in de Markdown staat `![](dbimg:UUID.png)`, de afbeelding zelf is een
+  // record van soort "image" met de base64-gegevens.
+  const IMAGE_REF = /!\[[^\]]*\]\(dbimg:(?:\/\/)?([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\.(?:png|jpg))\)/gi;
+  const imageCache = new Map();   // naam → data-URL
+  const newImages = new Set();    // nog niet op de server
+  let imageJobs = Promise.resolve();
+  let originalNotes = "";
+  let notesChanged = false;
+
+  function imageElement(name, markdown) {
+    const img = document.createElement("img");
+    img.dataset.md = markdown || "![](dbimg:" + name + ")";
+    img.alt = "Afbeelding laden…";
+    loadImage(name).then((src) => { img.src = src; img.alt = "Afbeelding"; })
+      .catch(() => { img.alt = "Afbeelding niet geladen"; });
+    return img;
+  }
+
+  async function loadImage(name) {
+    if (imageCache.has(name)) return imageCache.get(name);
+    const { data: rows, error } = await sb.from("records").select("data").eq("kind", "image").eq("id", name).eq("deleted", false).limit(1);
+    if (error) throw error;
+    if (!rows.length) throw new Error("niet gevonden");
+    const data = typeof rows[0].data === "string" ? JSON.parse(rows[0].data) : rows[0].data;
+    const src = "data:image/" + (/png$/i.test(name) ? "png" : "jpeg") + ";base64," + data.base64;
+    imageCache.set(name, src);
+    return src;
+  }
+
+  function setNotes(text) {
+    originalNotes = text;
+    notesChanged = false;
+    const parts = [];
+    let from = 0;
+    for (const m of text.matchAll(IMAGE_REF)) {
+      parts.push(text.slice(from, m.index), imageElement(m[1], m[0]));
+      from = m.index + m[0].length;
+    }
+    parts.push(text.slice(from));
+    $("notes").replaceChildren(...parts.filter((x) => x !== ""));
+    notesMessage("");
+  }
+
+  // Niets veranderd: precies de oude tekst teruggeven.
+  function getNotes() {
+    return notesChanged ? markdownOf($("notes")).replace(/\u00a0/g, " ").trim() : originalNotes.trim();
+  }
+
+  function markdownOf(root) {
+    const BLOCK = /^(DIV|P|LI|UL|OL|H[1-6]|BLOCKQUOTE|PRE)$/;
+    let out = "";
+    const walk = (node) => {
+      for (const n of node.childNodes) {
+        if (n.nodeType === Node.TEXT_NODE) out += n.data;
+        else if (n.nodeName === "BR") out += "\n";
+        else if (n.nodeName === "IMG") out += n.dataset.md || "";
+        else if (BLOCK.test(n.nodeName)) {
+          if (n.previousSibling && !out.endsWith("\n")) out += "\n";
+          const empty = n.childNodes.length === 1 && n.firstChild.nodeName === "BR";
+          if (!empty) walk(n);
+          if (n.nextSibling && (empty || !out.endsWith("\n"))) out += "\n";
+        } else walk(n);
+      }
+    };
+    walk(root);
+    return out;
+  }
+
+  function notesMessage(text) {
+    message($("notesMsg"), text, false);
+    $("notesMsg").classList.toggle("hidden", !text);
+  }
+
+  // Cursor in de notities, of het eind als hij ergens anders staat.
+  function notesRange() {
+    const sel = getSelection();
+    if (sel.rangeCount && $("notes").contains(sel.getRangeAt(0).commonAncestorContainer)) return sel.getRangeAt(0).cloneRange();
+    const r = document.createRange();
+    r.selectNodeContents($("notes"));
+    r.collapse(false);
+    return r;
+  }
+
+  // Afbeelding op een eigen regel; daarna staat de cursor op de regel eronder.
+  function insertImage(range, img) {
+    const select = (r) => { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); };
+    $("notes").focus({ preventScroll: true });
+    range.deleteContents();
+    const before = document.createRange();
+    before.selectNodeContents($("notes"));
+    before.setEnd(range.startContainer, range.startOffset);
+    const text = markdownOf(before.cloneContents());
+    if (text && !text.endsWith("\n")) range.insertNode(document.createTextNode("\n"));
+    range.collapse(false);
+    range.insertNode(img);
+    range.setStartAfter(img);
+    range.collapse(true);
+    select(range);
+    document.execCommand("insertLineBreak");
+    notesChanged = true;
+    return getSelection().getRangeAt(0).cloneRange();
+  }
+
+  // Zelfde grenzen als de Mac: grootste zijde 2000, PNG zolang dat klein genoeg is, anders JPEG.
+  async function prepareImage(blob) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const scale = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const encode = (type, q) => new Promise((r) => canvas.toBlob(r, type, q));
+      let out = await encode("image/png"), ext = "png";
+      if (!out || out.size > 900000) {
+        // JPEG kent geen doorzichtigheid: wit eronder in plaats van zwart.
+        ctx.globalCompositeOperation = "destination-over";
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        out = await encode("image/jpeg", 0.82); ext = "jpg";
+      }
+      if (!out) throw new Error("omzetten mislukt");
+      const src = await new Promise((ok, no) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(reader.result);
+        reader.onerror = () => no(reader.error);
+        reader.readAsDataURL(out);
+      });
+      return { name: uuid() + "." + ext, src };
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  function addImages(blobs) {
+    let range = notesRange();
+    notesMessage("");
+    // Een andere kaart geopend terwijl dit nog bezig is? Dan hoort de afbeelding daar niet in.
+    const card = editingId;
+    const job = async () => {
+      for (const blob of blobs) {
+        const { name, src } = await prepareImage(blob);
+        if (editingId !== card) return;
+        imageCache.set(name, src);
+        newImages.add(name);
+        range = insertImage(range, imageElement(name));
+      }
+    };
+    imageJobs = imageJobs.then(job).catch(() => notesMessage("Deze afbeelding kon niet geplakt worden."));
+    return imageJobs;
+  }
+
+  // Geeft een fout terug als het misging, anders null.
+  async function uploadImages(notes) {
+    for (const [, name] of notes.matchAll(IMAGE_REF)) {
+      if (!newImages.has(name)) continue;
+      message($("addMsg"), "Afbeelding uploaden…", true);
+      const { error } = await sb.from("records").upsert({
+        kind: "image", id: name, data: { name, base64: imageCache.get(name).split(",")[1] }, deleted: false, stamp: Date.now(),
+      });
+      if (error) return error;
+      newImages.delete(name);
+    }
+    return null;
+  }
+
+  $("notes").addEventListener("input", () => {
+    notesChanged = true;
+    // Leeggemaakt: de browser laat soms een <br> staan, dan komt de plaatshouder niet terug.
+    if (!$("notes").textContent && !$("notes").querySelector("img")) $("notes").replaceChildren();
+  });
+  $("notes").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    e.preventDefault();
+    document.execCommand("insertLineBreak");
+  });
+  $("notes").addEventListener("paste", (e) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData("text/plain");
+    const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+    // Safari geeft bij een gekopieerde afbeelding ook het webadres mee; andere tekst gaat voor.
+    if (images.length && (!text || /^\S+:\/\/\S+$/.test(text.trim()))) addImages(images);
+    else if (text) document.execCommand("insertText", false, text);
+  });
+  // Knop: iOS vraagt zelf om bevestiging ("Plak").
+  $("pasteImage").onclick = async () => {
+    try {
+      const blobs = [];
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((t) => t.startsWith("image/"));
+        if (type) blobs.push(await item.getType(type));
+      }
+      if (blobs.length) await addImages(blobs);
+      else notesMessage("Er staat geen afbeelding op het klembord.");
+    } catch (_) { notesMessage("Plakken is niet gelukt. Kopieer de afbeelding en probeer het opnieuw."); }
+  };
+
   async function saveEdit() {
     const title = $("title").value.trim();
     const old = inboxTasks.find((x) => x.id === editingId);
     if (!title || !old) return;
     $("add").disabled = true;
+    await imageJobs;
+    const notes = getNotes();
     const now = iso();
     let link = $("link").value.trim();
     if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
     // Velden die dit formulier niet kent (urgent, extra links, …) blijven zoals ze waren.
-    const task = { ...old, title, notes: $("notes").value.trim(), column: chosenColumn, updatedAt: now };
+    const task = { ...old, title, notes, column: chosenColumn, updatedAt: now };
     const rest = (old.links || []).slice(1);
     task.links = link ? [link, ...rest] : rest;
     if (chosenCategory) task.categoryID = chosenCategory; else delete task.categoryID;
@@ -569,9 +782,10 @@
       task.order = (orders.length ? Math.max(...orders) : 0) + 1;
       if (task.column === "doing") task.doingSince = now;
     }
-    const { error } = await sb.from("records").upsert({
+    // Eerst de afbeeldingen: anders verwijst de kaart naar iets dat er niet is.
+    const error = await uploadImages(task.notes) || (await sb.from("records").upsert({
       kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
-    });
+    })).error;
     if (error) {
       message($("addMsg"), "Niet gelukt: " + error.message, false);
       $("add").disabled = false;
@@ -588,13 +802,15 @@
     const title = $("title").value.trim();
     if (!title) return;
     $("add").disabled = true;
+    await imageJobs;
+    const notes = getNotes();
     const now = iso();
     const column = chosenColumn;
     const orders = inboxTasks.filter((t) => t.column === column && !t.trashedAt).map((t) => t.order || 0);
     let link = $("link").value.trim();
     if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
     const task = {
-      id: uuid(), title, notes: $("notes").value.trim(), column, urgent: false, important: false,
+      id: uuid(), title, notes, column, urgent: false, important: false,
       links: link ? [link] : [],
       createdAt: now, updatedAt: now, order: column === "inbox" ? (orders.length ? Math.min(...orders) : 1) - 1 : (orders.length ? Math.max(...orders) : 0) + 1,
     };
@@ -603,9 +819,10 @@
     if (due) task.dueDate = due;
     if (start) task.startDate = start;
     if (column === "doing") task.doingSince = now;
-    const { error } = await sb.from("records").upsert({
+    // Eerst de afbeeldingen: anders verwijst de kaart naar iets dat er niet is.
+    const error = await uploadImages(task.notes) || (await sb.from("records").upsert({
       kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
-    });
+    })).error;
     if (error) {
       message($("addMsg"), "Niet gelukt: " + error.message, false);
       $("add").disabled = false;
