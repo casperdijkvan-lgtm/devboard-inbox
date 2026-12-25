@@ -101,6 +101,12 @@
       Lukt dat niet? <button id="send" class="link">Stuur een inlogmail</button>.</p>
   </div>
 
+  <!-- Wel ingelogd, maar de server is even niet bereikbaar -->
+  <div id="offline" class="hidden">
+    <p class="muted">Geen verbinding. Je bent nog ingelogd; zodra er weer internet is, gaat de app verder.</p>
+    <button id="retry" class="primary">Opnieuw proberen</button>
+  </div>
+
   <!-- Kaart toevoegen -->
   <div id="app" class="hidden">
     <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send" autofocus></textarea>
@@ -164,20 +170,36 @@
   // je gegevens zijn beschermd door je login en de Row Level Security-regels.
   const SUPABASE_URL = "https://xbnjqbavbibxccfrywhi.supabase.co";
   const SUPABASE_KEY = "sb_publishable_VZ_VVHKhzjrsCg7_nxXjYA_tdqYki-S";
+  // Eigen plek voor de login. De temperatuurapp staat op hetzelfde adres en gebruikt hetzelfde project; met de
+  // standaardsleutel zouden de twee apps in Safari elkaars login overschrijven en wissen.
+  const AUTH_KEY = "devboard-inbox-auth";
+  // Beginscherm-app: heeft eigen opslag, dus de login onder de oude sleutel is van deze app. Meenemen, dan hoef je
+  // niet opnieuw in te loggen. In Safari niet: daar kan hij van de temperatuurapp zijn.
+  try {
+    const OLD_KEY = "sb-xbnjqbavbibxccfrywhi-auth-token";
+    const old = localStorage.getItem(OLD_KEY);
+    if (navigator.standalone && old && !localStorage.getItem(AUTH_KEY)) {
+      localStorage.setItem(AUTH_KEY, old);
+      localStorage.removeItem(OLD_KEY);
+    }
+  } catch (_) {}
   const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
+    auth: { storageKey: AUTH_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
   });
 
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-21.1";
+  const VERSION = "2026-12-25.1";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
       const live = (await res.text()).match(/const VERSION = "([^"]+)"/);
       // Andere URL dan de gecachete pagina, dus de browser moet hem echt opnieuw laden.
-      if (live && live[1] !== VERSION) location.replace(location.pathname + "?v=" + encodeURIComponent(live[1]));
+      if (!live || live[1] === VERSION) return;
+      // Niet herladen terwijl de login net vernieuwd wordt: dan kan de nieuwe sessie verloren gaan.
+      await sb.auth.getSession();
+      location.replace(location.pathname + "?v=" + encodeURIComponent(live[1]));
     } catch (_) { /* offline: gewoon doorgaan */ }
   }
   checkForUpdate();
@@ -235,6 +257,7 @@
 
   function show(state) {
     $("login").classList.toggle("hidden", state !== "login");
+    $("offline").classList.toggle("hidden", state !== "offline");
     $("app").classList.toggle("hidden", state !== "app");
     $("logout").classList.toggle("hidden", state !== "app");
   }
@@ -646,15 +669,33 @@
     }
   });
 
-  $("logout").onclick = async () => { await sb.auth.signOut(); show("login"); };
+  // Alleen dit toestel uitloggen; standaard logt Supabase ook je Mac en de temperatuurapp uit.
+  let loggingOut = false;
+  $("logout").onclick = async () => {
+    loggingOut = true;
+    await sb.auth.signOut({ scope: "local" });
+    loggingOut = false;
+    show("login");
+  };
 
-  sb.auth.onAuthStateChange((_event, session) => {
+  // Lukt het vernieuwen van de login niet door een slechte verbinding, dan meldt Supabase "geen sessie", terwijl
+  // die gewoon bewaard is. Dan niet het inlogscherm tonen.
+  const hasStoredSession = () => { try { return !!localStorage.getItem(AUTH_KEY); } catch (_) { return false; } };
+  const isOffline = () => !$("offline").classList.contains("hidden");
+  $("retry").onclick = () => location.reload();
+  window.addEventListener("online", () => { if (isOffline()) location.reload(); });
+
+  sb.auth.onAuthStateChange((event, session) => {
     if (session) {
       show("app"); refresh(); history.replaceState(null, "", location.pathname);
       focusTitleSoon();
       $("pwUser").value = session.user.email || "";
     }
-    else show("login");
+    else if (hasStoredSession()) show("offline");
+    else {
+      show("login");
+      if (event === "SIGNED_OUT" && !loggingOut) message($("loginMsg"), "Je login is verlopen of op een ander apparaat beëindigd. Log opnieuw in.", false);
+    }
   });
 
   // Bij terugkomen naar de app: Inbox verversen.
@@ -665,6 +706,7 @@
       keyboardShown = false;
       return;
     }
+    if (isOffline()) { location.reload(); return; }
     checkForUpdate();
     if (!$("app").classList.contains("hidden")) { refresh(); focusTitleSoon(); }
   });
