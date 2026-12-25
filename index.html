@@ -67,6 +67,12 @@
   .notes:focus { border-color: var(--accent); }
   .notes:empty::before { content: attr(data-placeholder); color: #757575; pointer-events: none; }
   .notes img { vertical-align: top; max-width: 100%; min-width: 40px; min-height: 40px; border-radius: 8px; margin: 4px 0; background: var(--panel); }
+  .notes img.chosen { outline: 2px solid var(--accent); }
+  .field.notesField { position: relative; }
+  /* Grootte kiezen: over de aangetikte afbeelding. */
+  #imageSize { position: absolute; z-index: 4; display: flex; gap: 6px; padding: 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 999px; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+  #imageSize .chip { background: var(--field); }
   .label.withButton { display: flex; justify-content: space-between; align-items: baseline; }
   .label.withButton button { text-transform: none; letter-spacing: 0; font-weight: 500; }
   .chips.view { flex-wrap: nowrap; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
@@ -146,11 +152,16 @@
           <input id="start" type="date">
         </div>
       </div>
-      <div class="field">
+      <div class="field notesField">
         <div class="label withButton"><span id="notesLabel">Notities</span>
           <button id="pasteImage" class="link" type="button">Afbeelding plakken</button></div>
         <div id="notes" class="notes" contenteditable="true" role="textbox" aria-multiline="true"
              aria-labelledby="notesLabel" data-placeholder="Details, stappen, …"></div>
+        <div id="imageSize" class="hidden">
+          <button type="button" class="chip" data-width="120">Klein</button>
+          <button type="button" class="chip" data-width="220">Middel</button>
+          <button type="button" class="chip" data-width="0">Volledig</button>
+        </div>
         <div id="notesMsg" class="msg hidden"></div>
       </div>
       <div class="field">
@@ -208,7 +219,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-25.3";
+  const VERSION = "2026-12-25.4";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -572,11 +583,46 @@
   function imageElement(name, markdown) {
     const img = document.createElement("img");
     img.dataset.md = markdown || "![](dbimg:" + name + ")";
+    applyImageSize(img);
     img.alt = "Afbeelding laden…";
     loadImage(name).then((src) => { img.src = src; img.alt = "Afbeelding"; })
       .catch(() => { img.alt = "Afbeelding niet geladen"; });
     return img;
   }
+
+  // Breedte staat als alt-tekst in de Markdown, net als in de Mac-app: ![300px](dbimg:NAAM).
+  function applyImageSize(img) {
+    const m = /^!\[(\d+)px\]/.exec(img.dataset.md);
+    img.style.width = m ? m[1] + "px" : "";
+  }
+
+  let chosenImage = null;
+  function chooseImage(img) {
+    if (chosenImage) chosenImage.classList.remove("chosen");
+    chosenImage = img && img.isConnected ? img : null;
+    $("imageSize").classList.toggle("hidden", !chosenImage);
+    if (!chosenImage) return;
+    img.classList.add("chosen");
+    const now = parseInt(img.style.width) || 0;
+    for (const b of $("imageSize").children) b.classList.toggle("on", +b.dataset.width === now);
+    const box = $("notes").parentElement.getBoundingClientRect(), r = img.getBoundingClientRect();
+    $("imageSize").style.left = (r.left - box.left + 8) + "px";
+    $("imageSize").style.top = (r.top - box.top + 8) + "px";
+  }
+  $("imageSize").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || !chosenImage) return;
+    const width = +b.dataset.width;
+    chosenImage.dataset.md = chosenImage.dataset.md.replace(/^!\[[^\]]*\]/, "![" + (width ? width + "px" : "") + "]");
+    applyImageSize(chosenImage);
+    notesChanged = true;
+    chooseImage(null);
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#imageSize")) return;
+    const img = e.target.closest("#notes img");
+    chooseImage(img === chosenImage ? null : img);
+  });
 
   async function loadImage(name) {
     if (imageCache.has(name)) return imageCache.get(name);
@@ -590,6 +636,7 @@
   }
 
   function setNotes(text) {
+    chooseImage(null);
     originalNotes = text;
     notesChanged = false;
     const parts = [];
@@ -730,6 +777,7 @@
 
   $("notes").addEventListener("input", () => {
     notesChanged = true;
+    chooseImage(null);
     // Leeggemaakt: de browser laat soms een <br> staan, dan komt de plaatshouder niet terug.
     if (!$("notes").textContent && !$("notes").querySelector("img")) $("notes").replaceChildren();
   });
