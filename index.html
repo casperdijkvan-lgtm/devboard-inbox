@@ -23,7 +23,7 @@
   h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
   .muted { color: var(--text2); font-size: 14px; }
   .tiny { color: var(--text3); font-size: 12.5px; }
-  textarea, input[type=email], input[type=password], input[type=url], input[type=date] {
+  textarea, input[type=email], input[type=text], input[type=url], input[type=date] {
     width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line);
     border-radius: 12px; padding: 14px; font: inherit; font-size: 17px; outline: none; }
   textarea:focus, input:focus { border-color: var(--accent); }
@@ -88,17 +88,29 @@
   <!-- Inloggen -->
   <div id="login" class="hidden">
     <p class="muted">Log in met hetzelfde e-mailadres als in DevBoard op je Mac.</p>
-    <form id="pwForm" autocomplete="on">
-      <input id="email" name="email" type="email" placeholder="je@email.nl" autocomplete="username" inputmode="email">
-      <div style="height:10px"></div>
-      <input id="password" name="password" type="password" placeholder="Wachtwoord" autocomplete="current-password">
+    <form id="mailForm" autocomplete="on">
+      <input id="email" name="email" type="email" placeholder="je@email.nl" autocomplete="email" inputmode="email">
       <div style="height:12px"></div>
-      <button id="signin" type="submit" class="primary">Inloggen</button>
+      <button id="send" type="submit" class="primary">Stuur inlogmail</button>
     </form>
     <div id="loginMsg" class="msg"></div>
-    <p class="tiny">Nog geen wachtwoord? Stel het in op je Mac: DevBoard → Settings (⌘,) → Sync →
-      "Wachtwoord voor iPhone". Daarna log je hier één keer in en blijf je ingelogd.
-      Lukt dat niet? <button id="send" class="link">Stuur een inlogmail</button>.</p>
+    <form id="pasteForm" class="hidden" autocomplete="off" style="margin-top:20px">
+      <div class="label">Daarna: login plakken</div>
+      <p class="tiny">Tik op de link in de mail. Er opent een pagina in Safari: tik daar op
+        "Kopieer login voor de app", kom hier terug en plak.</p>
+      <input id="pasted" type="text" placeholder="Plak hier" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div style="height:12px"></div>
+      <button id="signin" type="submit" class="primary" disabled>Inloggen</button>
+      <div id="pasteMsg" class="msg"></div>
+    </form>
+  </div>
+
+  <!-- In Safari geopend via de link in de mail: login doorgeven aan de app op het beginscherm -->
+  <div id="handoff" class="hidden">
+    <p class="muted">Gelukt. Gebruik je de app op je beginscherm? Neem de login dan mee.</p>
+    <button id="copyLogin" class="primary">Kopieer login voor de app</button>
+    <div id="handoffMsg" class="msg"></div>
+    <button id="stayHere" class="link">Liever hier in de browser verder</button>
   </div>
 
   <!-- Wel ingelogd, maar de server is even niet bereikbaar -->
@@ -147,20 +159,6 @@
       <p id="empty" class="tiny hidden">Je Inbox is leeg.</p>
     </section>
 
-    <section class="list">
-      <button id="pwToggle" class="link">Wachtwoord wijzigen</button>
-      <div id="pwBox" class="hidden" style="margin-top:12px">
-      <form id="setPwForm" autocomplete="on">
-        <input id="pwUser" name="email" type="email" autocomplete="username" class="hidden">
-        <input id="newPassword" name="new-password" type="password" placeholder="Nieuw wachtwoord (min. 8 tekens)"
-               autocomplete="new-password">
-        <div style="height:10px"></div>
-        <button id="setPw" type="submit" class="primary">Wachtwoord opslaan</button>
-      </form>
-      <div id="pwMsg" class="msg"></div>
-      <p class="tiny">Hiermee log je in de app op je beginscherm in zonder mail.</p>
-      </div>
-    </section>
   </div>
 </main>
 
@@ -183,6 +181,16 @@
       localStorage.removeItem(OLD_KEY);
     }
   } catch (_) {}
+  // Via de link in de inlogmail binnengekomen? Vóór createClient bepalen: die haalt de gegevens uit de URL.
+  // De app op het beginscherm heeft eigen opslag en ziet een login in Safari niet, dus die moet je meenemen.
+  // In sessionStorage, zodat het een herlaad voor een nieuwe versie overleeft.
+  const HANDOFF_KEY = "devboard-inbox-handoff";
+  const linkFailed = /[#&]error(_code)?=/.test(location.hash);
+  if (/[#&]access_token=/.test(location.hash) && !navigator.standalone && navigator.maxTouchPoints > 0) {
+    try { sessionStorage.setItem(HANDOFF_KEY, "1"); } catch (_) {}
+  }
+  const wantsHandoff = () => { try { return !!sessionStorage.getItem(HANDOFF_KEY); } catch (_) { return false; } };
+  const endHandoff = () => { try { sessionStorage.removeItem(HANDOFF_KEY); } catch (_) {} };
   const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
     auth: { storageKey: AUTH_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
   });
@@ -190,7 +198,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-25.1";
+  const VERSION = "2026-12-25.2";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -258,6 +266,7 @@
   function show(state) {
     $("login").classList.toggle("hidden", state !== "login");
     $("offline").classList.toggle("hidden", state !== "offline");
+    $("handoff").classList.toggle("hidden", state !== "handoff");
     $("app").classList.toggle("hidden", state !== "app");
     $("logout").classList.toggle("hidden", state !== "app");
   }
@@ -618,30 +627,23 @@
   $("add").onclick = addCard;
   $("moreToggle").onclick = () => setMoreOpen($("more").classList.contains("hidden"));
   $("cancelEdit").onclick = () => { endEdit(); message($("addMsg"), "", true); };
-  $("pwToggle").onclick = () => {
-    const open = $("pwBox").classList.toggle("hidden") === false;
-    $("pwToggle").textContent = open ? "Wachtwoord wijzigen sluiten" : "Wachtwoord wijzigen";
-    if (open) $("newPassword").focus();
-  };
   renderColumns();
 
   // E-mailadres onthouden (alleen op dit toestel), zodat je het niet steeds hoeft te typen.
   $("email").value = localStorage.getItem("devboardEmail") || "";
 
-  $("pwForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const email = $("email").value.trim();
-    const password = $("password").value;
-    if (!email.includes("@") || !password) return;
-    localStorage.setItem("devboardEmail", email);
-    $("signin").disabled = true;
-    const { error } = await sb.auth.signInWithPassword({ email, password });
-    $("signin").disabled = false;
-    if (error) message($("loginMsg"), "Inloggen mislukt: controleer e-mail en wachtwoord.", false);
-    else { $("password").value = ""; message($("loginMsg"), "", true); }
-  });
+  // Inloggen gaat altijd met een mail, zonder wachtwoord. (Het account zelf kan nog een wachtwoord hebben: de
+  // temperatuurapp gebruikt hetzelfde account en logt daar wel mee in.)
+  if (navigator.standalone) $("pasteForm").classList.remove("hidden");
 
-  $("send").onclick = async () => {
+  function mailError(error) {
+    if (error.status === 429) return "Er zijn net te veel mails verstuurd. Probeer het later opnieuw.";
+    if (error.code === "otp_disabled" || /signups not allowed/i.test(error.message)) return "Dit e-mailadres is niet bekend. Gebruik hetzelfde adres als in DevBoard op je Mac.";
+    return "Mail versturen mislukt: " + error.message;
+  }
+
+  $("mailForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
     const email = $("email").value.trim();
     if (!email.includes("@")) { message($("loginMsg"), "Vul eerst je e-mailadres in.", false); return; }
     localStorage.setItem("devboardEmail", email);
@@ -650,24 +652,55 @@
       email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false },
     });
     $("send").disabled = false;
-    if (error) message($("loginMsg"), error.message, false);
-    else message($("loginMsg"), "Mail verstuurd. Open de link in Safari en stel daar een wachtwoord in.", true);
-  };
-
-  $("setPwForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const password = $("newPassword").value;
-    if (password.length < 8) { message($("pwMsg"), "Minstens 8 tekens.", false); return; }
-    $("setPw").disabled = true;
-    const { error } = await sb.auth.updateUser({ password });
-    $("setPw").disabled = false;
-    if (error) message($("pwMsg"), "Niet gelukt: " + error.message, false);
-    else {
-      $("newPassword").value = "";
-      message($("pwMsg"), "Wachtwoord opgeslagen ✓", true);
-      setTimeout(() => { $("pwBox").classList.add("hidden"); $("pwToggle").textContent = "Wachtwoord wijzigen"; }, 1500);
-    }
+    if (error) message($("loginMsg"), mailError(error), false);
+    else message($("loginMsg"), "Mail verstuurd. Tik op de link in de mail.", true);
   });
+
+  // Geplakt: de login uit Safari, of de gekopieerde link uit de mail zelf.
+  const HANDOFF_PREFIX = "devboard-login:";
+  function parsePasted(text) {
+    text = text.trim();
+    if (text.startsWith(HANDOFF_PREFIX)) return { refresh_token: text.slice(HANDOFF_PREFIX.length) };
+    try {
+      const url = new URL(text);
+      const token_hash = url.searchParams.get("token");
+      if (url.origin === SUPABASE_URL && token_hash) return { token_hash, type: url.searchParams.get("type") || "magiclink" };
+    } catch (_) {}
+    return null;
+  }
+
+  let signingIn = false;
+  async function signInWithPasted() {
+    const login = parsePasted($("pasted").value);
+    if (signingIn) return;
+    if (!login) { message($("pasteMsg"), "Dit is geen login. Kopieer hem opnieuw in Safari.", false); return; }
+    signingIn = true;
+    $("signin").disabled = true;
+    const { error } = login.refresh_token ? await sb.auth.refreshSession(login) : await sb.auth.verifyOtp(login);
+    signingIn = false;
+    $("signin").disabled = false;
+    if (!error) { $("pasted").value = ""; $("signin").disabled = true; message($("pasteMsg"), "", true); message($("loginMsg"), "", true); }
+    else if (error.name === "AuthRetryableFetchError") message($("pasteMsg"), "Geen verbinding. Probeer het opnieuw.", false);
+    else message($("pasteMsg"), "Deze login is verlopen of al gebruikt. Vraag een nieuwe mail aan.", false);
+  }
+  $("pasteForm").addEventListener("submit", (e) => { e.preventDefault(); signInWithPasted(); });
+  $("pasted").addEventListener("input", () => {
+    $("signin").disabled = !$("pasted").value.trim();
+    if (parsePasted($("pasted").value)) signInWithPasted();
+  });
+
+  // Login meegeven aan de app. Safari vergeet hem daarna: twee plekken met dezelfde login loggen elkaar uit.
+  let handoffToken = null;
+  $("copyLogin").onclick = async () => {
+    try { await navigator.clipboard.writeText(HANDOFF_PREFIX + handoffToken); }
+    catch (_) { message($("handoffMsg"), "Kopiëren mislukt. Tik nog een keer.", false); return; }
+    sb.auth.stopAutoRefresh();
+    try { localStorage.removeItem(AUTH_KEY); } catch (_) {}
+    endHandoff();
+    $("stayHere").classList.add("hidden");
+    message($("handoffMsg"), "Gekopieerd ✓ Open nu de app op je beginscherm en plak de login.", true);
+  };
+  $("stayHere").onclick = () => { endHandoff(); show("app"); refresh(); };
 
   // Alleen dit toestel uitloggen; standaard logt Supabase ook je Mac en de temperatuurapp uit.
   let loggingOut = false;
@@ -686,15 +719,20 @@
   window.addEventListener("online", () => { if (isOffline()) location.reload(); });
 
   sb.auth.onAuthStateChange((event, session) => {
-    if (session) {
+    if (session && wantsHandoff()) {
+      handoffToken = session.refresh_token;
+      show("handoff");
+      history.replaceState(null, "", location.pathname);
+    }
+    else if (session) {
       show("app"); refresh(); history.replaceState(null, "", location.pathname);
       focusTitleSoon();
-      $("pwUser").value = session.user.email || "";
     }
     else if (hasStoredSession()) show("offline");
-    else {
+    else if (!handoffToken) {
       show("login");
-      if (event === "SIGNED_OUT" && !loggingOut) message($("loginMsg"), "Je login is verlopen of op een ander apparaat beëindigd. Log opnieuw in.", false);
+      if (linkFailed) message($("loginMsg"), "De link is verlopen of al gebruikt. Vraag een nieuwe mail aan.", false);
+      if (event === "SIGNED_OUT" && !loggingOut && !signingIn) message($("loginMsg"), "Je login is verlopen of op een ander apparaat beëindigd. Log opnieuw in.", false);
     }
   });
 
