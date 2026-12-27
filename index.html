@@ -38,6 +38,10 @@
   button.primary { width: 100%; background: var(--accent); color: white; border: 0; border-radius: 12px;
     padding: 15px; font: inherit; font-size: 17px; font-weight: 600; }
   button.primary:disabled { opacity: 0.4; }
+  button.claude { width: 100%; margin-top: 10px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: #A9ABFF;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 600; }
+  button.claude:disabled { opacity: 0.4; }
+  li .warn { display: block; margin-top: 3px; color: #F5B544; font-size: 13px; }
   button.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 14px; padding: 0; }
   .msg { margin-top: 12px; font-size: 14.5px; min-height: 20px; }
   .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
@@ -170,6 +174,7 @@
       </div>
     </div>
     <button id="add" class="primary" disabled>Toevoegen aan Inbox</button>
+    <button id="toClaude" class="claude" disabled>✨ Naar Claude-inbox</button>
     <button id="cancelEdit" class="link cancel hidden">Annuleren</button>
     <div id="addMsg" class="msg"></div>
 
@@ -219,7 +224,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-25.4";
+  const VERSION = "2026-12-27.1";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -363,12 +368,70 @@
   let inboxTasks = [];
   let editingId = null;
 
+  // MARK: Claude-inbox
+  // Een kaart in de Inbox met de ruwe tekst in `claudeInput`; de Mac-app laat Claude hem invullen (ClaudeInbox.swift).
+  // Lukte dat niet, dan staat de reden in `claudeWarning` en is het een gewone Inbox-kaart.
+  const isWaiting = (t) => !!t.claudeInput && !t.claudeWarning && t.column === "inbox";
+  const placeOf = (t) => (isWaiting(t) ? "claude" : t.column);
+  const CLAUDE_DONE = "Klaargezet voor Claude ✓ Wordt ingevuld zodra DevBoard op een Mac open is.";
+  const firstLine = (text) => { const l = [...(text.split("\n").find((x) => x.trim()) || text).trim()]; return l.length > 120 ? l.slice(0, 119).join("") + "…" : l.join(""); };
+  // Alles wat Claude moet weten staat in de tekst; in de notities blijven alleen de afbeeldingen.
+  function asClaudeTask(task, text, links, notes) {
+    const words = notes.replace(IMAGE_REF, "").trim();
+    const t = { ...task, column: "inbox", links: [], notes: [...notes.matchAll(IMAGE_REF)].map((m) => m[0]).join("\n") };
+    t.claudeInput = [words.includes(text) ? "" : text, ...links.filter((l) => !text.includes(l) && !words.includes(l)), text.includes(words) ? "" : words].filter(Boolean).join("\n");
+    t.title = firstLine(t.claudeInput);
+    delete t.claudeWarning;
+    return t;
+  }
+  const topOfInbox = () => { const o = inboxTasks.filter((t) => t.column === "inbox" && !t.trashedAt).map((t) => t.order || 0); return (o.length ? Math.min(...o) : 1) - 1; };
+  const updateButtons = () => {
+    $("add").disabled = !$("title").value.trim();
+    $("toClaude").disabled = !$("title").value.trim() && !$("link").value.trim();
+  };
+
+  let sending = false;
+  async function sendToClaude() {
+    const text = $("title").value.trim();
+    let link = $("link").value.trim();
+    if (sending || (!text && !link)) return;
+    if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
+    sending = true;
+    $("add").disabled = $("toClaude").disabled = true;
+    const card = editingId;
+    await imageJobs;
+    const now = iso();
+    const old = inboxTasks.find((x) => x.id === card);
+    const task = asClaudeTask(old || { id: uuid(), urgent: false, important: false, createdAt: now, order: topOfInbox() },
+      text, [link, ...((old && old.links) || []).slice(1)].filter(Boolean), getNotes());
+    task.updatedAt = now;
+    if (old && old.column !== "inbox") { task.order = topOfInbox(); delete task.completedAt; delete task.waitingFor; }
+    // Primair staat vanzelf aan en zegt dus niets; een andere categorie heb je zelf gekozen.
+    if (chosenCategory && chosenCategory !== werkId()) task.categoryID = chosenCategory; else delete task.categoryID;
+    const due = dayISO($("due").value), start = dayISO($("start").value);
+    if (due) task.dueDate = due; else delete task.dueDate;
+    if (start) task.startDate = start; else delete task.startDate;
+    const error = await uploadImages(task.notes) || (await sb.from("records").upsert({
+      kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
+    })).error;
+    sending = false;
+    if (error) {
+      message($("addMsg"), "Niet gelukt: " + error.message, false);
+      updateButtons();
+      return;
+    }
+    inboxTasks = inboxTasks.filter((x) => x.id !== task.id).concat(task);
+    endEdit();
+    message($("addMsg"), CLAUDE_DONE, true);
+    if (!old) $("title").focus();
+  }
+
   // Kaart in het formulier laden om aan te passen.
   function startEdit(id) {
     const t = inboxTasks.find((x) => x.id === id);
     if (!t) return;
     editingId = id;
-    $("title").value = t.title || "";
+    $("title").value = (isWaiting(t) ? t.claudeInput : t.title) || "";
     chosenCategory = t.categoryID || null;
     chosenColumn = t.column || "inbox";
     $("due").value = dayValue(t.dueDate);
@@ -379,7 +442,7 @@
     renderCategories();
     renderColumns();
     renderInbox();
-    $("add").disabled = !$("title").value.trim();
+    updateButtons();
     $("cancelEdit").classList.remove("hidden");
     message($("addMsg"), "", true);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -390,23 +453,23 @@
     editingId = null;
     $("title").value = "";
     chosenCategory = werkId();
-    $("add").disabled = true;
     $("cancelEdit").classList.add("hidden");
     setMoreOpen(false);
     resetMore();
+    updateButtons();
     renderCategories();
     renderInbox();
   }
 
   // Welke kolom de lijst onderaan toont; blijft bewaard tussen bezoeken.
-  const VIEW_COLUMNS = [...COLUMNS, ["done", "Klaar"]];
+  const VIEW_COLUMNS = [COLUMNS[0], ["claude", "Claude"], ...COLUMNS.slice(1), ["done", "Klaar"]];
   let viewColumn = localStorage.getItem("viewColumn") || "inbox";
   if (!VIEW_COLUMNS.some((c) => c[0] === viewColumn)) viewColumn = "inbox";
   const WEEK = 7 * 24 * 3600 * 1000;
   // Zelfde regel als de Mac-app: klaar en langer dan 7 dagen geleden = gearchiveerd.
   const visible = (t) => !t.trashedAt && !(t.column === "done" && t.completedAt && Date.now() - Date.parse(t.completedAt) > WEEK);
   function itemsIn(column) {
-    const items = inboxTasks.filter((t) => t.column === column && visible(t));
+    const items = inboxTasks.filter((t) => placeOf(t) === column && visible(t));
     if (column === "done") return items.sort((a, b) => (b.completedAt || "").localeCompare(a.completedAt || ""));
     return items.sort((a, b) => a.order - b.order);
   }
@@ -482,7 +545,7 @@
     drag.ghost.style.left = x + "px";
     drag.ghost.style.top = y + "px";
     const chip = chipAt(x, y);
-    const target = chip && chip.dataset.col !== drag.task.column ? chip : null;
+    const target = chip && chip.dataset.col !== placeOf(drag.task) ? chip : null;
     if (target !== drag.over) {
       if (drag.over) drag.over.classList.remove("drop");
       if (target) target.classList.add("drop");
@@ -496,11 +559,19 @@
     document.body.classList.remove("dragging");
     if (drag.over) drag.over.classList.remove("drop");
     drag = null;
-    if (column && column !== task.column) moveTask(task, column);
+    if (column && column !== placeOf(task)) moveTask(task, column);
   }
   async function moveTask(old, column) {
     const now = iso();
-    const task = { ...old, column, updatedAt: now };
+    const toClaude = column === "claude";
+    if (toClaude) column = "inbox";
+    let task = { ...old, column, updatedAt: now };
+    if (toClaude) task = asClaudeTask(task, old.title, old.links || [], old.notes || "");
+    else {
+      // Zelf verplaatst: Claude hoeft er niets meer mee. De hele tekst blijft in de kaart.
+      if (isWaiting(old) && old.claudeInput !== old.title) task.notes = [old.claudeInput, old.notes].filter(Boolean).join("\n\n");
+      delete task.claudeInput; delete task.claudeWarning;
+    }
     const orders = inboxTasks.filter((t) => t.column === column && visible(t)).map((t) => t.order || 0);
     // Zoals in de Mac-app: in de Inbox bovenaan, elders onderaan.
     task.order = column === "inbox" ? (orders.length ? Math.min(...orders) : 1) - 1 : (orders.length ? Math.max(...orders) : 0) + 1;
@@ -509,7 +580,7 @@
     if (column !== "waiting") delete task.waitingFor;
     inboxTasks = inboxTasks.map((x) => (x.id === task.id ? task : x));
     renderInbox();
-    const name = VIEW_COLUMNS.find((c) => c[0] === column)[1];
+    const name = toClaude ? "Claude" : VIEW_COLUMNS.find((c) => c[0] === column)[1];
     const { error } = await sb.from("records").upsert({
       kind: "task", id: task.id, data: task, deleted: false, stamp: Date.now(),
     });
@@ -527,8 +598,8 @@
     const ul = $("inbox");
     ul.innerHTML = "";
     const name = VIEW_COLUMNS.find((c) => c[0] === viewColumn)[1];
-    $("listLabel").textContent = "Nu in " + (viewColumn === "inbox" ? "je Inbox" : name) + " · tik om aan te passen, houd vast om te verslepen";
-    $("empty").textContent = viewColumn === "inbox" ? "Je Inbox is leeg." : "Niets in " + name + ".";
+    $("listLabel").textContent = viewColumn === "claude" ? "Wacht op Claude · wordt ingevuld zodra je Mac open is" : "Nu in " + (viewColumn === "inbox" ? "je Inbox" : name) + " · tik om aan te passen, houd vast om te verslepen";
+    $("empty").textContent = viewColumn === "inbox" ? "Je Inbox is leeg." : viewColumn === "claude" ? "Er wacht niets op Claude." : "Niets in " + name + ".";
     const items = itemsIn(viewColumn);
     $("empty").classList.toggle("hidden", items.length > 0);
     ul.classList.toggle("hidden", items.length === 0);
@@ -541,6 +612,12 @@
       const title = document.createElement("span");
       title.className = "t";
       title.textContent = t.title;
+      if (t.claudeWarning) {
+        const warn = document.createElement("span");
+        warn.className = "warn";
+        warn.textContent = "⚠︎ " + t.claudeWarning;
+        title.append(warn);
+      }
       const edit = document.createElement("span");
       edit.className = "edit";
       edit.textContent = "✎";
@@ -811,6 +888,7 @@
     const title = $("title").value.trim();
     const old = inboxTasks.find((x) => x.id === editingId);
     if (!title || !old) return;
+    if (isWaiting(old) && chosenColumn === "inbox") return sendToClaude();
     $("add").disabled = true;
     await imageJobs;
     const notes = getNotes();
@@ -819,6 +897,8 @@
     if (link && !/^[a-z]+:\/\//i.test(link)) link = "https://" + link;
     // Velden die dit formulier niet kent (urgent, extra links, …) blijven zoals ze waren.
     const task = { ...old, title, notes, column: chosenColumn, updatedAt: now };
+    // Nagekeken of zelf verplaatst: Claude is hier klaar mee.
+    delete task.claudeInput; delete task.claudeWarning;
     const rest = (old.links || []).slice(1);
     task.links = link ? [link, ...rest] : rest;
     if (chosenCategory) task.categoryID = chosenCategory; else delete task.categoryID;
@@ -881,15 +961,18 @@
     $("title").value = "";
     const where = COLUMNS.find((c) => c[0] === column)[1];
     resetMore();
+    updateButtons();
     message($("addMsg"), "Toegevoegd aan " + where + " ✓", true);
     $("title").focus();
   }
 
-  $("title").addEventListener("input", () => { $("add").disabled = !$("title").value.trim(); });
+  $("title").addEventListener("input", updateButtons);
+  $("link").addEventListener("input", updateButtons);
   $("title").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addCard(); }
   });
   $("add").onclick = addCard;
+  $("toClaude").onclick = sendToClaude;
   $("moreToggle").onclick = () => setMoreOpen($("more").classList.contains("hidden"));
   $("cancelEdit").onclick = () => { endEdit(); message($("addMsg"), "", true); };
   renderColumns();
