@@ -38,8 +38,11 @@
   button.primary { width: 100%; background: var(--accent); color: white; border: 0; border-radius: 12px;
     padding: 15px; font: inherit; font-size: 17px; font-weight: 600; }
   button.primary:disabled { opacity: 0.4; }
-  button.claude { width: 100%; margin-top: 10px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: #A9ABFF;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 600; }
+  /* Twee smalle knoppen naast elkaar; staat er maar één, dan krijgt die de hele breedte. */
+  .actions { display: flex; gap: 10px; }
+  .actions button { flex: 1 1 0; min-width: 0; padding: 11px 8px; font-size: 15.5px; white-space: nowrap; }
+  button.claude { background: color-mix(in srgb, var(--accent) 14%, transparent); color: #A9ABFF;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; font: inherit; font-weight: 600; }
   button.claude:disabled { opacity: 0.4; }
   li .warn { display: block; margin-top: 3px; color: #F5B544; font-size: 13px; }
   button.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 14px; padding: 0; }
@@ -92,7 +95,8 @@
     border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); max-width: 80vw;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transform: translate(-50%, 45%); }
   .chip .n { color: var(--text3); font-size: 13px; margin-left: 2px; }
-  button.link.toggle { margin: -4px 0 10px; padding: 10px 0; font-size: 17px; font-weight: 600; }
+  button.link.toggle { display: block; text-align: left; white-space: nowrap; margin: 4px 0 6px; padding: 8px 0; font-size: 15px; font-weight: 600; }
+  button.link.toggle .for { color: var(--text2); font-weight: 400; }
 </style>
 </head>
 <body>
@@ -139,9 +143,12 @@
   <!-- Kaart toevoegen -->
   <div id="app" class="hidden">
     <textarea id="title" placeholder="Wat moet er gebeuren?" enterkeyhint="send" autofocus></textarea>
-    <div id="cats" class="chips"></div>
-    <button id="moreToggle" class="link toggle">Meer velden ▾</button>
+    <button id="moreToggle" class="link toggle" aria-controls="more" aria-expanded="false"></button>
     <div id="more" class="more hidden">
+      <div class="field">
+        <div class="label">Categorie</div>
+        <div id="cats" class="chips"></div>
+      </div>
       <div class="field">
         <div class="label">Kolom</div>
         <div id="cols" class="chips"></div>
@@ -173,8 +180,10 @@
         <input id="link" type="url" placeholder="https://…" autocapitalize="off" autocorrect="off" inputmode="url">
       </div>
     </div>
-    <button id="add" class="primary" disabled>Toevoegen aan Inbox</button>
-    <button id="toClaude" class="claude" disabled>✨ Naar Claude-inbox</button>
+    <div class="actions">
+      <button id="add" class="primary" disabled>Naar Inbox</button>
+      <button id="toClaude" class="claude" disabled>✨ Naar Claude</button>
+    </div>
     <button id="cancelEdit" class="link cancel hidden">Annuleren</button>
     <div id="addMsg" class="msg"></div>
 
@@ -224,7 +233,7 @@
   const $ = (id) => document.getElementById(id);
 
   // Versie van deze pagina. Verhoog bij elke wijziging: de app op het beginscherm haalt dan zelf de nieuwe op.
-  const VERSION = "2026-12-27.1";
+  const VERSION = "2026-12-27.2";
   async function checkForUpdate() {
     try {
       const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
@@ -319,7 +328,7 @@
       dot.className = "dot";
       dot.style.background = c.colorHex;
       b.append(dot, c.name);
-      b.onclick = () => { chosenCategory = chosenCategory === c.id ? null : c.id; renderCategories(); };
+      b.onclick = () => { chosenCategory = chosenCategory === c.id ? null : c.id; renderCategories(); updateButtons(); };
       box.append(b);
     }
   }
@@ -331,10 +340,9 @@
       const b = document.createElement("button");
       b.className = "chip" + (chosenColumn === id ? " on" : "");
       b.textContent = name;
-      b.onclick = () => { chosenColumn = id; renderColumns(); };
+      b.onclick = () => { chosenColumn = id; renderColumns(); updateButtons(); };
       box.append(b);
     }
-    $("add").textContent = editingId ? "Wijzigingen opslaan" : "Toevoegen aan " + COLUMNS.find((c) => c[0] === chosenColumn)[1];
   }
 
   // Opgeslagen ISO-datum → "2026-12-08" voor een datumveld, in de tijdzone van dit toestel.
@@ -348,7 +356,8 @@
 
   function setMoreOpen(open) {
     $("more").classList.toggle("hidden", !open);
-    $("moreToggle").textContent = open ? "Minder velden ▴" : "Meer velden ▾";
+    $("moreToggle").setAttribute("aria-expanded", open);
+    updateButtons();
   }
 
   // "2026-12-08" uit een datumveld → middernacht op dit toestel, zoals de Mac datums opslaat.
@@ -385,10 +394,23 @@
     return t;
   }
   const topOfInbox = () => { const o = inboxTasks.filter((t) => t.column === "inbox" && !t.trashedAt).map((t) => t.order || 0); return (o.length ? Math.min(...o) : 1) - 1; };
-  const updateButtons = () => {
+  // Iets onder "Meer velden" gekozen of ingevuld? Dat geldt alleen voor een gewone kaart: Claude vult alles zelf in.
+  const extraFilled = () => chosenColumn !== "inbox" || (chosenCategory || null) !== werkId() || !!getNotes().trim()
+    || ["due", "start", "link"].some((id) => $(id).value.trim());
+  function updateButtons() {
+    const open = !$("more").classList.contains("hidden");
+    const old = editingId && inboxTasks.find((x) => x.id === editingId);
+    const extra = !old && extraFilled();
+    // Nieuw: alleen zonder extra velden. Bij aanpassen: opnieuw laten invullen kan, tenzij hij al op Claude wacht.
+    $("toClaude").classList.toggle("hidden", old ? isWaiting(old) : open || extra);
+    $("add").textContent = old ? "Opslaan" : "Naar " + COLUMNS.find((c) => c[0] === chosenColumn)[1];
+    const hint = document.createElement("span");
+    hint.className = "for";
+    hint.textContent = old ? "" : !open && extra ? " · ingevuld" : " · alleen voor Inbox";
+    $("moreToggle").replaceChildren(open ? "Minder velden" : "Meer velden", hint, open ? " ▴" : " ▾");
     $("add").disabled = !$("title").value.trim();
     $("toClaude").disabled = !$("title").value.trim() && !$("link").value.trim();
-  };
+  }
 
   let sending = false;
   async function sendToClaude() {
@@ -438,7 +460,7 @@
     $("start").value = dayValue(t.startDate);
     setNotes(t.notes || "");
     $("link").value = (t.links && t.links[0]) || "";
-    setMoreOpen(true);
+    setMoreOpen(!isWaiting(t));
     renderCategories();
     renderColumns();
     renderInbox();
@@ -639,7 +661,7 @@
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
         .sort((a, b) => (RANK[catName(a)] ?? 9) - (RANK[catName(b)] ?? 9));
       inboxTasks = await loadRecords("task");
-      if (!werkDefaulted && !editingId) { chosenCategory = chosenCategory || werkId(); werkDefaulted = true; }
+      if (!werkDefaulted && !editingId) { chosenCategory = chosenCategory || werkId(); werkDefaulted = true; updateButtons(); }
       renderCategories();
       renderInbox();
     } catch (e) {
@@ -960,20 +982,24 @@
     renderInbox();
     $("title").value = "";
     const where = COLUMNS.find((c) => c[0] === column)[1];
+    // Volgende kaart begint schoon, zodat er niets onzichtbaar blijft staan.
+    chosenCategory = werkId();
+    renderCategories();
     resetMore();
-    updateButtons();
+    setMoreOpen(false);
     message($("addMsg"), "Toegevoegd aan " + where + " ✓", true);
     $("title").focus();
   }
 
   $("title").addEventListener("input", updateButtons);
-  $("link").addEventListener("input", updateButtons);
+  for (const id of ["link", "due", "start", "notes"]) $(id).addEventListener("input", updateButtons);
   $("title").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addCard(); }
   });
   $("add").onclick = addCard;
   $("toClaude").onclick = sendToClaude;
   $("moreToggle").onclick = () => setMoreOpen($("more").classList.contains("hidden"));
+  updateButtons();
   $("cancelEdit").onclick = () => { endEdit(); message($("addMsg"), "", true); };
   renderColumns();
 
